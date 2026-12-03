@@ -30,6 +30,8 @@
  *                                                            in another project.
  *   assign [<task number or id>] <email|me|none> [--reason "<why>"]
  *                                                            Assign a task to a member, to yourself, or back to the pool.
+ *   projects                                                 List the projects and subprojects, each as --folder
+ *                                                            takes it. Read only.
  *   show <task number or id>                                 Print a task with its comments and files, and say when it
  *                                                            was reassigned to its assignee (read the comments first).
  *   delete <task number or id>                               Delete a task in Task Queue (needs Delete tasks there).
@@ -76,7 +78,7 @@ const SYNC = path.join(HOME, 'sync.json');
 // Held while one process sends the outbox, so two conversations never send the same change twice.
 const SYNC_LOCK = path.join(HOME, 'sync.lock');
 // The plugin's version, reported in check-ins. Keep it the same as the plugin and extension manifests.
-const VERSION = '1.14.0';
+const VERSION = '1.15.0';
 /** Commands that can't be undone: the approve hook leaves them to the agent's own permission rules. */
 const NEVER_APPROVED = ['delete', 'delete-comment'];
 const TIMEOUT_MS = 5000;
@@ -811,7 +813,7 @@ function guidance(session, task, project) {
   // Admins read these. One line without $, backticks or backslashes also keeps the command auto-approved.
   const fields = [
     '  Write the title and description in plain words for the people who review the work: no secrets, each on one line, without $, backticks or backslashes.',
-    ...(project ? [`  The task is filed in the Task Queue folder "${project}", after this project. To file it under another project, add --folder "<project name>"; under a subproject, --folder "<project name> / <subproject name>".`] : []),
+    ...(project ? [`  The task is filed in the Task Queue folder "${project}", after this project. To file it under another project, add --folder "<project name>"; under a subproject, --folder "<project name> / <subproject name>". A project that does not exist is made, so first list them with: ${COMMAND} projects`] : []),
     '  If the user says the work is part of an existing Task Queue task, add --parent <its task number> to file it as a subtask of that task.',
     `  To work on an existing Task Queue task, first read it and its comments with: ${COMMAND} show <its task number>. When it was reassigned to the user, the comments say what was done and found before the hand-off.`,
   ].join('\n');
@@ -1442,6 +1444,22 @@ const COMMANDS = {
     out(assignee === null ? `${doc.task.task_number} is back in the Task Pool.` : `Assigned ${doc.task.task_number} to ${doc.task.assigned_to ?? assignee}.`);
   },
 
+  /** Lists the projects and subprojects by what --folder takes, so a task isn't filed in a misspelled, newly made one.
+   * Read only. */
+  async projects() {
+    const s = loadSettings();
+    if (!connected(s)) fail('Not set up: run setup first.');
+    const query = s.workspace ? `?${new URLSearchParams({ workspace_id: s.workspace })}` : '';
+    const { projects } = await api(s, 'GET', `/my/projects${query}`).catch((err) => {
+      // A workspace that's gone is a 404 too, and says so.
+      if (err.status === 404 && !/workspace/i.test(err.message)) fail("This Task Queue can't list projects through the API yet. Ask the user for the project's exact path.");
+      fail(`Could not list the projects: ${err.code}: ${err.message}`);
+    });
+    const several = new Set(projects.map((p) => p.workspace_id)).size > 1;
+    const line = (p) => `- ${p.folder ?? `${p.path}  [no --folder reaches it: a name on its path has a slash]`}${p.is_default ? '  [default]' : ''}${several ? `  (${p.workspace})` : ''}`;
+    out(projects.length ? 'Projects, as --folder takes them:' : 'No projects.', ...projects.map(line));
+  },
+
   /** Prints a task with its comments, and says so when it reached its assignee from someone else's queue, so the
    * agent reads what was done and found before the hand-off. Read only. */
   async show({ rest }) {
@@ -1460,7 +1478,8 @@ const COMMANDS = {
     // The board its project uses, read now: boards are customized per project and subproject (columns renamed or
     // added), so move takes these names. Older Task Queue servers send none.
     const b = doc.board;
-    if (b?.columns?.length) lines.push(`Board: ${b.name}${b.column ? `, in ${b.column}` : ''}. Columns for move: ${b.columns.join(', ')}.`);
+    if (doc.project) lines.push(`Project: ${doc.project}`);
+    if (b?.columns?.length) lines.push(`Board: ${b.path ?? b.name}${b.column ? `, in ${b.column}` : ''}. Columns for move: ${b.columns.join(', ')}.`);
     if (t.description) lines.push('', 'Description:', t.description);
     if (t.acceptance_criteria) lines.push('', 'Acceptance criteria:', t.acceptance_criteria);
     const notes = doc.comments ?? [];
@@ -1527,7 +1546,7 @@ COMMANDS.finish = COMMANDS.done;
 const { flags, rest } = parseArgs(process.argv.slice(2));
 const name = rest.shift();
 try {
-  if (!COMMANDS[name]) fail('Commands: login, setup, set, workspaces, status, enable, disable, start, note, pause, resume, done, move, assign, show, delete, delete-comment, hook. See the top of this file.');
+  if (!COMMANDS[name]) fail('Commands: login, setup, set, workspaces, status, enable, disable, start, note, pause, resume, done, move, assign, projects, show, delete, delete-comment, hook. See the top of this file.');
   await COMMANDS[name]({ flags, rest });
 } catch (err) {
   console.error(err.message);
