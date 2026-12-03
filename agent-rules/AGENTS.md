@@ -31,6 +31,7 @@ After that, these are your commands:
 |------|-----|
 | New work, before anything else | `node ~/.task-queue/tq.mjs start --estimate <minutes> --description "<what the work is, in one or two sentences>" --folder "<project name>" "<short title>"` |
 | New work in a subproject | Write `--folder "<project name> / <subproject name>"` in `start`, e.g. `--folder "Platform / API"`. A single name is always a top-level project |
+| Before naming another project or a subproject | `node ~/.task-queue/tq.mjs projects` lists them as `--folder` takes them. Write the one you need exactly as listed: a project that doesn't exist is made |
 | New work that's part of an existing task | Add `--parent <its task number>` to `start`, e.g. `--parent TASK-000120`, to file it as a subtask of that task |
 | A note on the open task (optional) | `node ~/.task-queue/tq.mjs note "<text>"` |
 | The user steps away or asks to pause | `node ~/.task-queue/tq.mjs pause`: the task's worked time stops. `resume` (or their next request) carries on |
@@ -68,7 +69,7 @@ Send `Authorization: Bearer $TASK_QUEUE_API_KEY` and `Content-Type: application/
    ```json
    {"title": "<short title>", "description": "<what the work is, in one or two sentences>", "folder": "<project name>", "category": "<TASK_QUEUE_CATEGORY>", "estimate_minutes": <your estimate>, "workspace_id": "<TASK_QUEUE_WORKSPACE, if set>"}
    ```
-   For a subproject, send its path: `"folder": "<project name> / <subproject name>"`. If `folder` is refused (a 422 naming it, or a 409 starting `FOLDER_`), send it again without `folder`.
+   For a subproject, send its path: `"folder": "<project name> / <subproject name>"`. A project that doesn't exist is made, so check `GET $TASK_QUEUE_URL/my/projects` first and send the `folder` it lists (an older Task Queue answers 404). If `folder` is refused (a 422 naming it, or a 409 starting `FOLDER_`), send it again without `folder`.
 
    To file it as a subtask of an existing task, add `"parent": "<its task number, e.g. TASK-000120>"`. That needs *Edit tasks* in the workspace; if it's refused (403, 404, or 409 `SUBTASK_DEPTH`, `TASK_CLOSED`, `INVALID_TRANSITION`, or 422 `TOO_MANY_SUBTASKS`), send it again without `parent`.
 

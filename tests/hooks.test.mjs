@@ -101,6 +101,19 @@ const fake = spawn(process.execPath, ['-e', `
         r.statusCode = 403;
         return r.end(JSON.stringify({ code: 'FORBIDDEN', message: 'Deleting a task needs the Delete tasks permission in its workspace.' }));
       }
+      if (q.method === 'GET' && q.url.includes('/my/projects')) {
+        if (q.url.startsWith('/nomove/')) { r.statusCode = 404; return r.end(JSON.stringify({ code: 'NOT_FOUND', message: 'Not Found' })); } // an older Task Queue
+        if (q.url.startsWith('/noview/')) { r.statusCode = 403; return r.end(JSON.stringify({ code: 'FORBIDDEN', message: 'Listing projects needs the See projects permission in the workspace.' })); }
+        if (q.url.includes('workspace_id=gone')) { r.statusCode = 404; return r.end(JSON.stringify({ code: 'NOT_FOUND', message: 'Workspace not found.' })); }
+        const at = { workspace_id: 'w1', workspace: 'Main' };
+        return r.end(JSON.stringify({ projects: [
+          { ...at, path: 'Business Systems', folder: 'Business Systems', is_default: false },
+          { ...at, path: 'Business Systems / UNO', folder: 'Business Systems / UNO', is_default: false },
+          { ...at, path: 'Legacy/', folder: null, is_default: false },
+          { ...at, path: 'Default', folder: 'Default', is_default: true },
+          ...(q.url.startsWith('/two/') ? [{ workspace_id: 'w2', workspace: 'Second', path: 'Default', folder: 'Default', is_default: true }] : []),
+        ] }));
+      }
       if (q.url.startsWith('/show/') && q.method === 'GET' && q.url.endsWith('/my/tasks/t42')) {
         // TASK-42 reached its assignee by a reassignment, with a comment from before the hand-off.
         return r.end(JSON.stringify({
@@ -109,7 +122,8 @@ const fake = spawn(process.execPath, ['-e', `
           comments: [{ id: 'c0ffee00-0000-4000-8000-000000000001', author: 'Alice Dev', body: 'Fails only on Safari', created_at: '2026-11-13T01:00:00Z', files: ['trace.txt'] }],
           attachments: [{ filename: 'trace.txt' }],
           reassigned: { from_user: 'Alice Dev', by: 'Ada Admin', comment_count: 1, note: 'Reassigned to Bob Dev from Alice Dev by Ada Admin. Read its 1 comment before starting.' },
-          board: { name: 'Login', column: 'Ready for QA', columns: ['Pool', 'Queued', 'Ready for QA', 'In progress', 'Blocked', 'Done'] },
+          project: 'Web / Login',
+          board: { name: 'Login', path: 'Web / Login', column: 'Ready for QA', columns: ['Pool', 'Queued', 'Ready for QA', 'In progress', 'Blocked', 'Done'] },
         }));
       }
       if (q.method === 'GET' && q.url.includes('/my/tasks/by-number/')) {
@@ -564,9 +578,29 @@ try {
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^TASK-42 "Pool work": queued, assigned to Bob Dev\.\nReassigned to Bob Dev from Alice Dev by Ada Admin\. Read its 1 comment before starting\./);
   assert.match(r.stdout, /Comments \(1, oldest first\):\n- .+, Alice Dev \(comment c0ffee00-0000-4000-8000-000000000001\): Fails only on Safari \[files: trace\.txt\]/);
-  assert.match(r.stdout, /\nBoard: Login, in Ready for QA\. Columns for move: Pool, Queued, Ready for QA, In progress, Blocked, Done\.\n/); ok('show: the board as it is now, with its column names for move');
+  assert.match(r.stdout, /\nProject: Web \/ Login\nBoard: Web \/ Login, in Ready for QA\. Columns for move: Pool, Queued, Ready for QA, In progress, Blocked, Done\.\n/); ok('show: the board as it is now, with its column names for move');
   assert.ok(!requests().some((q) => q.url.startsWith('/show/') && (q.method === 'PATCH' || q.method === 'DELETE'))); ok('show: the task, its hand-off and its comments, nothing changed');
   assert.match(hook(h, 'prompt', { session_id: 'sh', prompt: 'work on TASK-42' }, { env: READY }), /first read it and its comments with: .+ show <its task number>/); ok('guidance: read an existing task with show first');
+
+  // Listing projects: what --folder takes for each, so a task isn't filed in a newly made one. Read only.
+  h = fresh('projects');
+  assert.ok(JSON.parse(hook(h, 'approve', { tool_name: 'Bash', tool_input: { command: `${tracker(h)} projects` } })).hookSpecificOutput); ok('projects is approved by the plugin');
+  r = run(h, at('ok'), 'projects');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), [
+    'Projects, as --folder takes them:', '- Business Systems', '- Business Systems / UNO',
+    '- Legacy/  [no --folder reaches it: a name on its path has a slash]', '- Default  [default]',
+  ].join('\n')); ok('projects: each as --folder takes it');
+  assert.match(run(h, at('two'), 'projects').stdout, /- Default  \[default\]  \(Second\)/); ok('projects: names the workspace when there are several');
+  since = requests().length;
+  r = run(h, { ...at('ok'), TASK_QUEUE_WORKSPACE: 'gone' }, 'projects');
+  assert.equal(r.status, 1); assert.match(r.stderr, /NOT_FOUND: Workspace not found/);
+  assert.deepEqual(requests().slice(since).map((q) => q.url), ['/ok/api/v1/my/projects?workspace_id=gone']); ok('projects: only the configured workspace, and its own reason when it is gone');
+  r = run(h, at('noview'), 'projects');
+  assert.equal(r.status, 1); assert.match(r.stderr, /FORBIDDEN: Listing projects needs the See projects permission/); ok('projects without See projects: the reason');
+  r = run(h, at('nomove'), 'projects');
+  assert.equal(r.status, 1); assert.match(r.stderr, /can't list projects through the API yet/); ok('projects on an older Task Queue: says so');
+  assert.match(hook(h, 'prompt', { session_id: 'pr', prompt: 'build', cwd: DIR }, { env: READY }), /first list them with: .+ projects/); ok('guidance: list the projects before naming one');
 
   // Pausing: the open task's clock stops while the user is away, and their next prompt resumes it.
   h = fresh('pause');
